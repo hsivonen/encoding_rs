@@ -378,6 +378,10 @@ mod tests {
         decode_euc_jp(b"\x8F\xA2\xFF", "\u{FFFD}");
         decode_euc_jp(b"\x8F\xA1", "\u{FFFD}");
         decode_euc_jp(b"\x8F", "\u{FFFD}");
+        decode_euc_jp(b"\x8F\xA2\xFF\xA1\xA1", "\u{FFFD}\u{3000}");
+        decode_euc_jp(b"\x8F\xA2\xFFa", "\u{FFFD}a");
+        decode_euc_jp(b"\x8F\xFF\xA1\xA1", "\u{FFFD}\u{3000}");
+        decode_euc_jp(b"\x8F\xFFa", "\u{FFFD}a");
 
         // JIS 0208
         decode_euc_jp(b"\xA1\xA1", "\u{3000}");
