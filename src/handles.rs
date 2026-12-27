@@ -78,86 +78,56 @@ impl Endian for LittleEndian {
 }
 
 #[derive(Debug, Copy, Clone)]
-struct UnalignedU16Slice {
-    // Safety invariant: ptr must be valid for reading 2*len bytes
-    ptr: *const u8,
-    len: usize,
-}
+struct UnalignedU16Slice<'a>(&'a [[u8; 2]]);
 
-impl UnalignedU16Slice {
-    /// Safety: ptr must be valid for reading 2*len bytes
+impl<'a> UnalignedU16Slice<'a> {
     #[inline(always)]
-    pub unsafe fn new(ptr: *const u8, len: usize) -> UnalignedU16Slice {
-        // Safety: field invariant passed up to caller here
-        UnalignedU16Slice { ptr, len }
+    pub fn new(bytes: &'a [u8]) -> Self {
+        // Leave any trailing byte for the incremental decoder.
+        Self(bytes.as_chunks::<2>().0)
     }
 
     #[inline(always)]
     pub fn trim_last(&mut self) {
-        assert!(self.len > 0);
-        // Safety: invariant upheld here: a slice is still valid with a shorter len
-        self.len -= 1;
+        self.0 = &self.0[..self.len() - 1];
     }
 
     #[inline(always)]
     pub fn at(&self, i: usize) -> u16 {
-        use core::mem::MaybeUninit;
-
-        assert!(i < self.len);
-        unsafe {
-            let mut u: MaybeUninit<u16> = MaybeUninit::uninit();
-            // Safety: i is at most len - 1, which works here
-            ::core::ptr::copy_nonoverlapping(self.ptr.add(i * 2), u.as_mut_ptr() as *mut u8, 2);
-            // Safety: valid read above lets us do this
-            u.assume_init()
-        }
+        u16::from_ne_bytes(self.0[i])
     }
 
     #[cfg(all(feature = "simd-accel", target_endian = "little"))]
     #[inline(always)]
     pub fn simd_at(&self, i: usize) -> u16x8 {
-        // Safety: i/len are on the scale of u16s, each one corresponds to 2 u8s
-        assert!(i + SIMD_STRIDE_SIZE / 2 <= self.len);
-        let byte_index = i * 2;
-        // Safety: load16_unaligned needs SIMD_STRIDE_SIZE=16 u8 elements to read,
-        // or 16/2 = 8 u16 elements to read.
-        // We have checked that we have at least that many above.
-
-        unsafe { to_u16_lanes(load16_unaligned(self.ptr.add(byte_index))) }
+        to_u16_lanes(core::simd::u8x16::from_slice(self.0[i..].as_flattened()))
     }
 
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.len
+        self.0.len()
     }
 
     #[inline(always)]
-    pub fn tail(&self, from: usize) -> UnalignedU16Slice {
-        // XXX the return value should be restricted not to
-        // outlive self.
-        assert!(from <= self.len);
-        // Safety: This upholds the same invariant: `from` is in bounds and we're returning a shorter slice
-        unsafe { UnalignedU16Slice::new(self.ptr.add(from * 2), self.len - from) }
+    pub fn tail(&self, from: usize) -> Self {
+        Self(&self.0[from..])
     }
 
     #[cfg(all(feature = "simd-accel", target_endian = "little"))]
     #[inline(always)]
     pub fn copy_bmp_to<E: Endian>(&self, other: &mut [u16]) -> Option<(u16, usize)> {
-        assert!(self.len <= other.len());
+        assert!(self.len() <= other.len());
         let mut offset = 0;
         // Safety: SIMD_STRIDE_SIZE is measured in bytes, whereas len is in u16s. We check we can
         // munch SIMD_STRIDE_SIZE / 2 u16s which means we can write SIMD_STRIDE_SIZE u8s
-        if SIMD_STRIDE_SIZE / 2 <= self.len {
-            let len_minus_stride = self.len - SIMD_STRIDE_SIZE / 2;
+        if SIMD_STRIDE_SIZE / 2 <= self.len() {
+            let len_minus_stride = self.len() - SIMD_STRIDE_SIZE / 2;
             loop {
                 let mut simd = self.simd_at(offset);
                 if E::OPPOSITE_ENDIAN {
                     simd = simd_byte_swap(simd);
                 }
-                // Safety: we have enough space on the other side to write this
-                unsafe {
-                    store8_unaligned(other.as_mut_ptr().add(offset), simd);
-                }
+                simd.copy_to_slice(&mut other[offset..]);
                 if contains_surrogates(simd) {
                     break;
                 }
@@ -168,7 +138,7 @@ impl UnalignedU16Slice {
                 }
             }
         }
-        while offset < self.len {
+        while offset < self.len() {
             let unit = swap_if_opposite_endian::<E>(self.at(offset));
             other[offset] = unit;
             if super::in_range16(unit, 0xD800, 0xE000) {
@@ -182,8 +152,8 @@ impl UnalignedU16Slice {
     #[cfg(not(all(feature = "simd-accel", target_endian = "little")))]
     #[inline(always)]
     fn copy_bmp_to<E: Endian>(&self, other: &mut [u16]) -> Option<(u16, usize)> {
-        assert!(self.len <= other.len());
-        for (i, target) in other.iter_mut().enumerate().take(self.len) {
+        assert!(self.len() <= other.len());
+        for (i, target) in other.iter_mut().enumerate().take(self.len()) {
             let unit = swap_if_opposite_endian::<E>(self.at(i));
             *target = unit;
             if super::in_range16(unit, 0xD800, 0xE000) {
@@ -196,7 +166,7 @@ impl UnalignedU16Slice {
 
 #[inline(always)]
 fn copy_unaligned_basic_latin_to_ascii_alu<E: Endian>(
-    src: UnalignedU16Slice,
+    src: UnalignedU16Slice<'_>,
     dst: &mut [u8],
     offset: usize,
 ) -> CopyAsciiResult<usize, (u16, usize)> {
@@ -227,7 +197,7 @@ fn swap_if_opposite_endian<E: Endian>(unit: u16) -> u16 {
 #[cfg(not(all(feature = "simd-accel", target_endian = "little")))]
 #[inline(always)]
 fn copy_unaligned_basic_latin_to_ascii<E: Endian>(
-    src: UnalignedU16Slice,
+    src: UnalignedU16Slice<'_>,
     dst: &mut [u8],
 ) -> CopyAsciiResult<usize, (u16, usize)> {
     copy_unaligned_basic_latin_to_ascii_alu::<E>(src, dst, 0)
@@ -236,7 +206,7 @@ fn copy_unaligned_basic_latin_to_ascii<E: Endian>(
 #[cfg(all(feature = "simd-accel", target_endian = "little"))]
 #[inline(always)]
 fn copy_unaligned_basic_latin_to_ascii<E: Endian>(
-    src: UnalignedU16Slice,
+    src: UnalignedU16Slice<'_>,
     dst: &mut [u8],
 ) -> CopyAsciiResult<usize, (u16, usize)> {
     let len = ::core::cmp::min(src.len(), dst.len());
@@ -255,10 +225,7 @@ fn copy_unaligned_basic_latin_to_ascii<E: Endian>(
                 break;
             }
             let packed = simd_pack(first, second);
-            // Safety: We are able to write SIMD_STRIDE_SIZE elements in this iteration
-            unsafe {
-                store16_unaligned(dst.as_mut_ptr().add(offset), packed);
-            }
+            packed.copy_to_slice(&mut dst[offset..]);
             offset += SIMD_STRIDE_SIZE;
             // Safety: This is `offset > len - SIMD_STRIDE_SIZE`, which ensures that we can write at least SIMD_STRIDE_SIZE elements
             // in the next iteration
@@ -272,7 +239,7 @@ fn copy_unaligned_basic_latin_to_ascii<E: Endian>(
 
 #[inline(always)]
 fn convert_unaligned_utf16_to_utf8<E: Endian>(
-    src: UnalignedU16Slice,
+    src: UnalignedU16Slice<'_>,
     dst: &mut [u8],
 ) -> (usize, usize, bool) {
     if dst.len() < 4 {
@@ -750,12 +717,8 @@ impl<'a> Utf16Destination<'a> {
         let src_remaining = &source.slice[source.pos..];
         let dst_remaining = &mut self.slice[self.pos..];
 
-        let mut src_unaligned = unsafe {
-            UnalignedU16Slice::new(
-                src_remaining.as_ptr(),
-                ::core::cmp::min(src_remaining.len() / 2, dst_remaining.len()),
-            )
-        };
+        let len = ::core::cmp::min(src_remaining.len() / 2, dst_remaining.len());
+        let mut src_unaligned = UnalignedU16Slice::new(&src_remaining[..len * 2]);
         if src_unaligned.len() == 0 {
             return None;
         }
@@ -1109,8 +1072,7 @@ impl<'a> Utf8Destination<'a> {
         let src_remaining = &source.slice[source.pos..];
         let dst_remaining = &mut self.slice[self.pos..];
 
-        let mut src_unaligned =
-            unsafe { UnalignedU16Slice::new(src_remaining.as_ptr(), src_remaining.len() / 2) };
+        let mut src_unaligned = UnalignedU16Slice::new(src_remaining);
         if src_unaligned.len() == 0 {
             return None;
         }

@@ -19,36 +19,6 @@ use core::simd::u8x32;
 use core::simd::u16x8;
 use core::simd::u16x16;
 
-// TODO: Remove the load/store functions as part of removing `unsafe` from
-// UTF-16BE|LE.
-
-/// Safety invariant: ptr must be valid for an unaligned read of 16 bytes
-#[inline(always)]
-pub unsafe fn load16_unaligned(ptr: *const u8) -> u8x16 {
-    let mut simd = ::core::mem::MaybeUninit::<u8x16>::uninit();
-    unsafe {
-        ::core::ptr::copy_nonoverlapping(ptr, simd.as_mut_ptr() as *mut u8, 16);
-        // Safety: copied 16 bytes of initialized memory into this, it is now initialized
-        simd.assume_init()
-    }
-}
-
-/// Safety invariant: ptr must be valid for an unaligned store of 16 bytes
-#[inline(always)]
-pub unsafe fn store16_unaligned(ptr: *mut u8, s: u8x16) {
-    unsafe {
-        ::core::ptr::copy_nonoverlapping(&s as *const u8x16 as *const u8, ptr, 16);
-    }
-}
-
-/// Safety invariant: ptr must be valid for an unaligned store of 16 bytes
-#[inline(always)]
-pub unsafe fn store8_unaligned(ptr: *mut u16, s: u16x8) {
-    unsafe {
-        ::core::ptr::copy_nonoverlapping(&s as *const u16x8 as *const u8, ptr as *mut u8, 16);
-    }
-}
-
 cfg_if! {
     if #[cfg(all(target_feature = "sse2", target_arch = "x86_64"))] {
         #[allow(unused)]
@@ -692,18 +662,6 @@ pub(crate) fn is_half_stride_bidi(half_stride: &[u16; STRIDE / 2]) -> bool {
 #[cfg(feature = "alloc")]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
-
-    /// Safety invariant: ptr must be valid for an unaligned read of 16 bytes
-    #[inline(always)]
-    pub unsafe fn load8_unaligned(ptr: *const u16) -> u16x8 {
-        let mut simd = ::core::mem::MaybeUninit::<u16x8>::uninit();
-        unsafe {
-            ::core::ptr::copy_nonoverlapping(ptr as *const u8, simd.as_mut_ptr() as *mut u8, 16);
-            // Safety: copied 16 bytes of initialized memory into this, it is now initialized
-            simd.assume_init()
-        }
-    }
 
     #[test]
     fn test_unpack() {
@@ -730,16 +688,10 @@ mod tests {
             0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let first = unsafe { load8_unaligned(basic_latin.as_ptr()) };
-        let second = unsafe { load8_unaligned(basic_latin.as_ptr().add(8)) };
-        let mut vec = Vec::with_capacity(16);
-        vec.resize(16, 0u8);
-        let ptr = vec.as_mut_ptr();
+        let first = u16x8::from_slice(&basic_latin);
+        let second = u16x8::from_slice(&basic_latin[8..]);
         assert!(simd_is_basic_latin(first | second));
-        unsafe {
-            store16_unaligned(ptr, simd_pack(first, second));
-        }
-        assert_eq!(&vec[..], &ascii[..]);
+        assert_eq!(simd_pack(first, second).to_array(), ascii);
     }
 
     #[test]
@@ -748,8 +700,8 @@ mod tests {
             0x61, 0x62, 0x63, 0x81, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let first = unsafe { load8_unaligned(input.as_ptr()) };
-        let second = unsafe { load8_unaligned(input.as_ptr().add(8)) };
+        let first = u16x8::from_slice(&input);
+        let second = u16x8::from_slice(&input[8..]);
         assert!(!simd_is_basic_latin(first | second));
     }
 
@@ -759,8 +711,8 @@ mod tests {
             0x61, 0x62, 0x63, 0x0FFF, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let first = unsafe { load8_unaligned(input.as_ptr()) };
-        let second = unsafe { load8_unaligned(input.as_ptr().add(8)) };
+        let first = u16x8::from_slice(&input);
+        let second = u16x8::from_slice(&input[8..]);
         assert!(!simd_is_basic_latin(first | second));
     }
 
@@ -770,8 +722,8 @@ mod tests {
             0x61, 0x62, 0x63, 0xFFFF, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let first = unsafe { load8_unaligned(input.as_ptr()) };
-        let second = unsafe { load8_unaligned(input.as_ptr().add(8)) };
+        let first = u16x8::from_slice(&input);
+        let second = u16x8::from_slice(&input[8..]);
         assert!(!simd_is_basic_latin(first | second));
     }
 
@@ -781,7 +733,7 @@ mod tests {
             0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let simd = unsafe { load16_unaligned(ascii.as_ptr()) };
+        let simd = u8x16::from_array(ascii);
         assert!(simd_is_ascii(simd));
     }
 
@@ -791,7 +743,7 @@ mod tests {
             0x61, 0x62, 0x63, 0x64, 0x81, 0x66, 0x67, 0x68, 0x69, 0x70, 0x71, 0x72, 0x73, 0x74,
             0x75, 0x76,
         ];
-        let simd = unsafe { load16_unaligned(input.as_ptr()) };
+        let simd = u8x16::from_array(input);
         assert!(!simd_is_ascii(simd));
     }
 

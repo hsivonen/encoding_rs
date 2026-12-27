@@ -139,3 +139,25 @@ fn test_big5_pending_lead_survives_utf16_output_full_retry() {
     assert!(!had_errors);
     assert_eq!(&retry_buffer[..written], &['\u{43F0}' as u16]);
 }
+
+#[test]
+fn test_utf16_unaligned_streaming_at_each_byte_boundary() {
+    let text = "0123456789abcdef0123456789abcdef\u{1F600}\u{2603}abcdefghijklmnopq";
+    for encoding in [UTF_16LE, UTF_16BE] {
+        // Offset the input by one byte and exercise both scalar and SIMD tails.
+        let mut bytes = vec![0];
+        for unit in text.encode_utf16() {
+            let pair = if encoding == UTF_16LE {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            bytes.extend_from_slice(&pair);
+        }
+        let input = &bytes[1..];
+        for split in 0..=input.len() {
+            let (first, second) = input.split_at(split);
+            assert_streaming_decode_matches(encoding, &[first, b"", second], text, false);
+        }
+    }
+}
